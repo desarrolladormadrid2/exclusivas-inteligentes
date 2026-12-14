@@ -250,6 +250,9 @@ input[type="checkbox"] { accent-color: #b91c1c; }
 .commercial-quick-panel > button i { float: right; color: #b91c1c; font-size: 20px; font-style: normal; }
 .commercial-section-head { align-items: center; }
 .commercial-order-form { display: grid; gap: 18px; }
+.commercial-order-form > .commercial-form-card:nth-child(2) { order: 1; }
+.commercial-order-form > .commercial-form-card:first-child { order: 2; }
+.commercial-order-form > .commercial-form-actions { order: 3; }
 .commercial-form-card { position: relative; padding: 22px; }
 .commercial-form-title { display: flex; align-items: center; gap: 12px; margin-bottom: 19px; }
 .commercial-form-title > span { display: grid; place-items: center; width: 32px; height: 32px; flex: 0 0 32px; background: #b91c1c; color: #fff; font-size: 15px; font-weight: 700; }
