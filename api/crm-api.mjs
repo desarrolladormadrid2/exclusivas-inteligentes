@@ -1836,7 +1836,7 @@ const lookupFields = {
 };
 const lookupProfiles = {
   products: {
-    order: ["id", "name", "sku", "barcode", "brand", "format", "unit", "units_per_case", "units_per_pallet", "unit_price", "stock", "stock_reserved", "active", "product_status"],
+    order: ["id", "name", "sku", "barcode", "brand", "format", "unit", "units_per_case", "units_per_pallet", "unit_price", "cost_price", "real_cost", "min_margin_percent", "target_margin_percent", "stock", "stock_reserved", "active", "product_status"],
     lines: ["id", "name", "sku", "barcode"],
   },
 };
@@ -1873,11 +1873,28 @@ function lookupSelectFor(resource, profile = "") {
     const available = new Set(db.prepare(`PRAGMA table_info(${resource})`).all().map((column) => String(column.name || "")));
     const tablePrefix = ["orders", "shipments", "invoices", "payments"].includes(resource) ? `${resource}.` : "";
     const columns = requested.filter((column) => available.has(column)).map((column) => `${tablePrefix}"${column.replaceAll('"', '""')}"`);
-    if (resource === "orders") columns.push("order_client.name AS client_name", "order_client.city AS client_city", "(SELECT dn.id FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_id", "(SELECT dn.code FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_code");
+    if (resource === "orders") columns.push("order_client.name AS client_name", "order_client.city AS client_city", "(SELECT dn.id FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_id", "(SELECT dn.code FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_code", "order_collection.invoice_id AS collection_invoice_id", "order_collection.invoice_code AS collection_invoice_code", "order_collection.invoice_amount AS collection_invoice_amount", "order_collection.paid_amount AS collection_paid_amount", "MAX(0,COALESCE(order_collection.invoice_amount,0)-COALESCE(order_collection.paid_amount,0)) AS collection_outstanding_amount", "CASE WHEN order_collection.invoice_id IS NULL THEN 'Sin factura' WHEN COALESCE(order_collection.invoice_status,'') IN ('Cobrada','Pagada') OR COALESCE(order_collection.paid_amount,0)>=COALESCE(order_collection.invoice_amount,0) THEN 'Cobrado' WHEN COALESCE(order_collection.paid_amount,0)>0 THEN 'Cobro parcial' ELSE 'Pendiente de cobro' END AS collection_status");
+    if (resource === "clients") columns.push("(SELECT COUNT(*) FROM invoices pending_invoice WHERE pending_invoice.client_id=clients.id AND CAST(COALESCE(pending_invoice.deleted,0) AS INTEGER)=0 AND COALESCE(pending_invoice.status,'Pendiente') NOT IN ('Cobrada','Pagada','Anulada','Proforma') AND COALESCE(pending_invoice.amount,0)-COALESCE((SELECT SUM(payment.amount) FROM payments payment WHERE payment.invoice_id=pending_invoice.id AND CAST(COALESCE(payment.deleted,0) AS INTEGER)=0 AND COALESCE(payment.status,'Aplicado')<>'Anulado' AND payment.voided_at IS NULL),0)>0) AS pending_invoice_count", "(SELECT COALESCE(SUM(MAX(0,COALESCE(pending_invoice.amount,0)-COALESCE((SELECT SUM(payment.amount) FROM payments payment WHERE payment.invoice_id=pending_invoice.id AND CAST(COALESCE(payment.deleted,0) AS INTEGER)=0 AND COALESCE(payment.status,'Aplicado')<>'Anulado' AND payment.voided_at IS NULL),0))),0) FROM invoices pending_invoice WHERE pending_invoice.client_id=clients.id AND CAST(COALESCE(pending_invoice.deleted,0) AS INTEGER)=0 AND COALESCE(pending_invoice.status,'Pendiente') NOT IN ('Cobrada','Pagada','Anulada','Proforma')) AS pending_invoice_total");
     listColumnsCache.set(cacheKey, columns.length ? columns.join(",") : "*");
   }
   return listColumnsCache.get(cacheKey);
 }
+const ORDER_COLLECTION_JOIN = `LEFT JOIN (
+  SELECT order_id,invoice_id,invoice_code,invoice_amount,paid_amount,invoice_status
+  FROM (
+    SELECT relation.order_id,i.id AS invoice_id,i.code AS invoice_code,i.amount AS invoice_amount,i.status AS invoice_status,
+      COALESCE((SELECT SUM(payment.amount) FROM payments payment WHERE payment.invoice_id=i.id AND CAST(COALESCE(payment.deleted,0) AS INTEGER)=0 AND COALESCE(payment.status,'Aplicado')<>'Anulado' AND payment.voided_at IS NULL),0) AS paid_amount,
+      ROW_NUMBER() OVER (PARTITION BY relation.order_id ORDER BY i.id DESC) AS invoice_rank
+    FROM (
+      SELECT order_id,invoice_id FROM invoice_orders
+      UNION
+      SELECT order_id,id AS invoice_id FROM invoices WHERE order_id IS NOT NULL
+    ) relation
+    JOIN invoices i ON i.id=relation.invoice_id
+    WHERE CAST(COALESCE(i.deleted,0) AS INTEGER)=0 AND COALESCE(i.status,'')<>'Anulada'
+  ) ranked WHERE invoice_rank=1
+) AS order_collection ON order_collection.order_id=orders.id`;
+const ORDER_COLLECTION_FIELDS = ",order_collection.invoice_id AS collection_invoice_id,order_collection.invoice_code AS collection_invoice_code,order_collection.invoice_amount AS collection_invoice_amount,order_collection.paid_amount AS collection_paid_amount,MAX(0,COALESCE(order_collection.invoice_amount,0)-COALESCE(order_collection.paid_amount,0)) AS collection_outstanding_amount,CASE WHEN order_collection.invoice_id IS NULL THEN 'Sin factura' WHEN COALESCE(order_collection.invoice_status,'') IN ('Cobrada','Pagada') OR COALESCE(order_collection.paid_amount,0)>=COALESCE(order_collection.invoice_amount,0) THEN 'Cobrado' WHEN COALESCE(order_collection.paid_amount,0)>0 THEN 'Cobro parcial' ELSE 'Pendiente de cobro' END AS collection_status";
 function queryBatch(statements) {
   if (remoteMode && typeof db.batch === "function") return db.batch(statements);
   return statements.map(({ sql, args = [] }) => db.prepare(sql).all(...args));
@@ -1910,6 +1927,7 @@ function invalidateRelatedReadCaches(resource) {
   if (["payments", "billing", "invoices", "delivery_notes", "invoice_delivery_notes"].includes(resource)) {
     invalidateReadCache("invoices");
     invalidateReadCache("delivery_notes");
+    if (resource === "payments" || resource === "billing" || resource === "invoices") invalidateReadCache("orders");
   }
 }
 function cachedRows(resource, includeDeleted, includeInactive) {
@@ -4845,7 +4863,7 @@ export async function crmApiHandler(req, res) {
         }
         if (p[2] && Number.isInteger(Number(p[2]))) {
           const source = t === "orders"
-            ? `orders LEFT JOIN clients AS order_client ON order_client.id=orders.client_id`
+            ? `orders LEFT JOIN clients AS order_client ON order_client.id=orders.client_id ${ORDER_COLLECTION_JOIN}`
             : t === "shipments"
               ? `shipments LEFT JOIN orders AS shipment_order ON shipment_order.id=shipments.order_id`
               : t === "invoices"
@@ -4854,7 +4872,7 @@ export async function crmApiHandler(req, res) {
                 ? `payments LEFT JOIN invoices AS payment_invoice ON payment_invoice.id=payments.invoice_id LEFT JOIN clients AS payment_client ON payment_client.id=payment_invoice.client_id`
               : t;
           const selection = t === "orders"
-            ? "orders.*,order_client.name AS client_name,order_client.city AS client_city,(SELECT dn.id FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_id,(SELECT dn.code FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_code,CASE WHEN orders.status='Facturado' OR EXISTS(SELECT 1 FROM invoice_orders io JOIN invoices bi ON bi.id=io.invoice_id WHERE io.order_id=orders.id AND COALESCE(bi.status,'')<>'Anulada' AND COALESCE(bi.deleted,0)=0) OR EXISTS(SELECT 1 FROM invoices bi WHERE bi.order_id=orders.id AND COALESCE(bi.status,'')<>'Anulada' AND COALESCE(bi.deleted,0)=0) THEN 'Facturado' ELSE 'Sin facturar' END AS billing_status"
+            ? "orders.*,order_client.name AS client_name,order_client.city AS client_city,(SELECT dn.id FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_id,(SELECT dn.code FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_code,CASE WHEN orders.status='Facturado' OR EXISTS(SELECT 1 FROM invoice_orders io JOIN invoices bi ON bi.id=io.invoice_id WHERE io.order_id=orders.id AND COALESCE(bi.status,'')<>'Anulada' AND COALESCE(bi.deleted,0)=0) OR EXISTS(SELECT 1 FROM invoices bi WHERE bi.order_id=orders.id AND COALESCE(bi.status,'')<>'Anulada' AND COALESCE(bi.deleted,0)=0) THEN 'Facturado' ELSE 'Sin facturar' END AS billing_status" + ORDER_COLLECTION_FIELDS
             : t === "shipments"
               ? "shipments.*,(SELECT shipping_date FROM orders WHERE orders.id=shipments.order_id) AS shipping_date"
               : t === "invoices"
@@ -4876,7 +4894,7 @@ export async function crmApiHandler(req, res) {
           : null;
         if (cached) return send(res, 200, t === "shipments" ? cached.map(attachShipmentTrackingToken) : t === "order_lines" ? attachOrderLineLotsBatch(cached) : cached);
         const source = t === "orders"
-          ? `orders LEFT JOIN clients AS order_client ON order_client.id=orders.client_id`
+          ? `orders LEFT JOIN clients AS order_client ON order_client.id=orders.client_id ${ORDER_COLLECTION_JOIN}`
           : t === "shipments"
             ? `shipments LEFT JOIN orders AS shipment_order ON shipment_order.id=shipments.order_id`
             : t === "invoices"
@@ -4889,7 +4907,7 @@ export async function crmApiHandler(req, res) {
           : isLookup
           ? lookupSelectFor(t, lookupProfile)
           : t === "orders"
-            ? "orders.*,order_client.name AS client_name,order_client.city AS client_city,(SELECT dn.id FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_id,(SELECT dn.code FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_code,CASE WHEN orders.status='Facturado' OR EXISTS(SELECT 1 FROM invoice_orders io JOIN invoices bi ON bi.id=io.invoice_id WHERE io.order_id=orders.id AND COALESCE(bi.status,'')<>'Anulada' AND COALESCE(bi.deleted,0)=0) OR EXISTS(SELECT 1 FROM invoices bi WHERE bi.order_id=orders.id AND COALESCE(bi.status,'')<>'Anulada' AND COALESCE(bi.deleted,0)=0) THEN 'Facturado' ELSE 'Sin facturar' END AS billing_status"
+            ? "orders.*,order_client.name AS client_name,order_client.city AS client_city,(SELECT dn.id FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_id,(SELECT dn.code FROM delivery_notes dn WHERE dn.order_id=orders.id AND CAST(COALESCE(dn.deleted,0) AS INTEGER)=0 ORDER BY dn.id DESC LIMIT 1) AS delivery_note_code,CASE WHEN orders.status='Facturado' OR EXISTS(SELECT 1 FROM invoice_orders io JOIN invoices bi ON bi.id=io.invoice_id WHERE io.order_id=orders.id AND COALESCE(bi.status,'')<>'Anulada' AND COALESCE(bi.deleted,0)=0) OR EXISTS(SELECT 1 FROM invoices bi WHERE bi.order_id=orders.id AND COALESCE(bi.status,'')<>'Anulada' AND COALESCE(bi.deleted,0)=0) THEN 'Facturado' ELSE 'Sin facturar' END AS billing_status" + ORDER_COLLECTION_FIELDS
           : t === "shipments"
               ? "shipments.*,(SELECT shipping_date FROM orders WHERE orders.id=shipments.order_id) AS shipping_date"
             : t === "invoices"

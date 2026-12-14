@@ -2,10 +2,11 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { ListFilterHeader } from "../components/ListPrimitives";
+import { APP_VERSION } from "../version";
 
 type View = "inicio" | "pedido" | "pedidos" | "clientes" | "visitas";
 type User = { username?: string; role?: string };
-type Line = { product_id: number; name: string; quantity: number; quantity_requested: number; quantity_unit: "unidad" | "caja" | "palet"; units_factor: number; unit_price: number };
+type Line = { product_id: number; name: string; quantity: number; quantity_requested: number; quantity_unit: "unidad" | "caja" | "palet"; units_factor: number; unit_price: number; real_cost: number; min_margin_percent: number; target_margin: string };
 
 const STATUS_DONE = ["Cancelado", "Entregado", "Enviado", "En reparto"];
 
@@ -56,7 +57,13 @@ export default function ComercialPage() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [clientSearch, setClientSearch] = useState("");
+  const [showClientPicker, setShowClientPicker] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState("");
+  const [recurrentItems, setRecurrentItems] = useState<any[]>([]);
+  const [recurrentDrafts, setRecurrentDrafts] = useState<Record<number, { quantity: string; unit: Line["quantity_unit"] }>>({});
+  const [recurrentLoading, setRecurrentLoading] = useState(false);
+  const [recurrentError, setRecurrentError] = useState("");
+  const [recurrentRetry, setRecurrentRetry] = useState(0);
   const [deliveryDate, setDeliveryDate] = useState(() => today());
   const [address, setAddress] = useState("");
   const [pointId, setPointId] = useState("");
@@ -83,6 +90,7 @@ export default function ComercialPage() {
   const selectedClient = clients.find((client) => String(client.id) === selectedClientId);
   const clientPoints = points.filter((point) => Number(point.client_id) === Number(selectedClientId));
   const clientMatches = useMemo(() => clients.filter((client) => searchMatches(`${client.name} ${client.city} ${client.phone} ${client.email}`, clientSearch)).slice(0, 8), [clients, clientSearch]);
+  const pickerClients = useMemo(() => clients.filter((client) => searchMatches(`${client.name} ${client.city} ${client.phone} ${client.email}`, clientSearch)), [clients, clientSearch]);
   const productMatches = useMemo(() => products.filter((product) => searchMatches(`${product.name} ${product.sku} ${product.barcode} ${product.brand} ${product.format}`, productSearch)).slice(0, 8), [products, productSearch]);
   const filteredClients = useMemo(() => clients.filter((client) => searchMatches(`${client.name} ${client.city} ${client.phone}`, clientListSearch)).slice(0, 40), [clients, clientListSearch]);
   const filteredOrders = useMemo(() => orders.filter((order) => {
@@ -99,6 +107,10 @@ export default function ComercialPage() {
   const pendingOrders = orders.filter((order) => !STATUS_DONE.includes(String(order.status || "")));
   const todayOrders = orders.filter((order) => String(order.delivery_date || order.created_at || "").slice(0, 10) === today());
   const total = cart.reduce((sum, line) => sum + line.quantity * line.unit_price, 0);
+  const invalidMarginLines = cart.filter((line) => {
+    const floor = line.real_cost > 0 && line.min_margin_percent > 0 ? line.real_cost / (1 - Math.min(99.99, line.min_margin_percent) / 100) : 0;
+    return floor > 0 && line.unit_price + 0.000001 < floor;
+  });
 
   async function loadData() {
     setLoading(true);
@@ -174,6 +186,21 @@ export default function ComercialPage() {
     if (refreshed.ok) setSelectedOrder((await refreshed.json().catch(() => selectedOrder)) || selectedOrder);
   }
 
+  async function recordOrderPayment(values: { amount: number; method: string; payment_date: string; reference: string }) {
+    const invoiceId = Number(selectedOrder?.collection_invoice_id || 0);
+    if (!invoiceId) throw new Error("Este pedido aún no tiene factura. Genérala antes de registrar el cobro.");
+    const response = await fetch("/api/payments", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": actor }, body: JSON.stringify({ invoice_id: invoiceId, amount: values.amount, method: values.method, payment_date: values.payment_date, reference: values.reference || null, notes: `Cobro del pedido ${selectedOrder.code || selectedOrder.id}`, created_by: actor }) });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || "No se ha podido registrar el cobro.");
+    setMessage(`Cobro de ${euro(values.amount)} registrado para la factura ${selectedOrder.collection_invoice_code || ""}.`);
+    await loadData();
+    const refreshed = await fetch(`/api/orders/${selectedOrder.id}`, { cache: "no-store" });
+    if (refreshed.ok) {
+      const refreshedBody = await refreshed.json().catch(() => ({}));
+      setSelectedOrder((current: any) => ({ ...current, ...refreshedBody }));
+    }
+  }
+
   useEffect(() => {
     try {
       const raw = localStorage.getItem("excluvas.session") || sessionStorage.getItem("excluvas.session");
@@ -190,11 +217,34 @@ export default function ComercialPage() {
   }
 
   function chooseClient(client: any) {
+    const changedClient = String(client.id) !== selectedClientId;
     setSelectedClientId(String(client.id));
     setClientSearch(client.name || "");
     setAddress(client.address || "");
     setPointId("");
+    setShowClientPicker(false);
+    if (changedClient) setRecurrentItems([]);
   }
+
+  useEffect(() => {
+    if (!selectedClientId) { setRecurrentItems([]); return; }
+    let active = true;
+    setRecurrentLoading(true);
+    setRecurrentError("");
+    fetch(`/api/customer_recurrent_items?client_id=${encodeURIComponent(selectedClientId)}`, { cache: "no-store" })
+      .then(async (response) => {
+        const body = await response.json().catch(() => []);
+        if (!response.ok) throw new Error(body.error || "No se han podido consultar los productos habituales.");
+        if (active) {
+          const items = Array.isArray(body) ? body : [];
+          setRecurrentItems(items);
+          setRecurrentDrafts(Object.fromEntries(items.map((item: any) => [Number(item.product_id), { quantity: String(Math.max(1, Number(item.last_quantity_requested || item.suggested_units || 1))), unit: (["unidad", "caja", "palet"].includes(String(item.last_quantity_unit)) ? item.last_quantity_unit : "unidad") as Line["quantity_unit"] }])));
+        }
+      })
+      .catch((error) => { if (active) { setRecurrentItems([]); setRecurrentError(error instanceof Error ? error.message : "No se pudo consultar el historial del cliente."); } })
+      .finally(() => { if (active) setRecurrentLoading(false); });
+    return () => { active = false; };
+  }, [selectedClientId, recurrentRetry]);
 
   function choosePoint(point: any) {
     if (!point) return;
@@ -213,26 +263,63 @@ export default function ComercialPage() {
     const factor = unitFactor(selectedProduct, quantityUnit);
     const requested = Math.max(1, Number(quantity));
     setCart((current) => {
-      const existing = current.find((line) => line.product_id === selectedProduct.id && line.quantity_unit === quantityUnit);
+      const existing = current.find((line) => line.product_id === selectedProduct.id && line.quantity_unit === quantityUnit && line.units_factor === factor);
       if (existing) return current.map((line) => line === existing ? { ...line, quantity_requested: line.quantity_requested + requested, quantity: line.quantity + requested * factor } : line);
-      return [...current, { product_id: Number(selectedProduct.id), name: selectedProduct.name, quantity: requested * factor, quantity_requested: requested, quantity_unit: quantityUnit, units_factor: factor, unit_price: Number(selectedProduct.unit_price || 0) }];
+      return [...current, { product_id: Number(selectedProduct.id), name: selectedProduct.name, quantity: requested * factor, quantity_requested: requested, quantity_unit: quantityUnit, units_factor: factor, unit_price: Number(selectedProduct.unit_price || 0), real_cost: Number(selectedProduct.real_cost || selectedProduct.cost_price || 0), min_margin_percent: Number(selectedProduct.min_margin_percent || 0), target_margin: "" }];
     });
     setSelectedProduct(null);
     setProductSearch("");
     setQuantity(1);
   }
 
+  function addRecurrentItem(item: any) {
+    const product = products.find((candidate) => Number(candidate.id) === Number(item.product_id));
+    if (!product) { setError(`${item.name}: el producto ya no está disponible en el catálogo.`); return; }
+    const draft = recurrentDrafts[Number(item.product_id)];
+    const unit = draft?.unit || (["unidad", "caja", "palet"].includes(String(item.last_quantity_unit)) ? item.last_quantity_unit : "unidad") as Line["quantity_unit"];
+    const historicalFactor = Number(item.last_units_factor || 0);
+    const factor = unit === item.last_quantity_unit && historicalFactor > 0 ? historicalFactor : unitFactor(product, unit);
+    const requested = Math.max(1, Number(draft?.quantity || item.last_quantity_requested || item.suggested_units || 1));
+    setCart((current) => {
+      const existing = current.find((line) => line.product_id === Number(product.id) && line.quantity_unit === unit && line.units_factor === factor);
+      if (existing) return current.map((line) => line === existing ? { ...line, quantity_requested: line.quantity_requested + requested, quantity: line.quantity + requested * factor } : line);
+      return [...current, { product_id: Number(product.id), name: product.name, quantity: requested * factor, quantity_requested: requested, quantity_unit: unit, units_factor: factor, unit_price: Number(product.unit_price || 0), real_cost: Number(product.real_cost || product.cost_price || 0), min_margin_percent: Number(product.min_margin_percent || 0), target_margin: "" }];
+    });
+    setError("");
+  }
+
   async function submitOrder(event: FormEvent) {
     event.preventDefault();
-    if (!selectedClientId || !pointId || !deliveryDate || !cart.length) {
-      setError("Completa cliente, lugar de entrega, fecha y al menos una línea de producto.");
+    if (!selectedClientId || !address.trim() || !deliveryDate || !cart.length) {
+      setError("Completa cliente, dirección de entrega, fecha y al menos una línea de producto.");
+      return;
+    }
+    if (invalidMarginLines.length) {
+      setError(`Revisa el precio de ${invalidMarginLines.map((line) => line.name).join(", ")}: está por debajo del margen mínimo permitido.`);
       return;
     }
     setSaving(true);
     setError("");
     setMessage("");
     try {
-      const response = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": actor }, body: JSON.stringify({ code: `COM-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`, client_id: Number(selectedClientId), collection_point_id: Number(pointId), address, delivery_date: deliveryDate, preparation_date: deliveryDate, status: "Nuevo", created_by: actor, loading_notes: loadingNotes, driver_notes: driverNotes, amount: total, lines: cart.map((line) => ({ product_id: line.product_id, quantity: line.quantity, quantity_requested: line.quantity_requested, quantity_unit: line.quantity_unit, units_factor: line.units_factor, unit_price: line.unit_price, amount: line.quantity * line.unit_price, vat: 21 })) }) });
+      const response = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Actor": actor },
+        body: JSON.stringify({
+          code: `COM-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`,
+          client_id: Number(selectedClientId),
+          collection_point_id: pointId ? Number(pointId) : null,
+          address,
+          delivery_date: deliveryDate,
+          preparation_date: deliveryDate,
+          status: "Nuevo",
+          created_by: actor,
+          loading_notes: loadingNotes,
+          driver_notes: driverNotes,
+          amount: total,
+          lines: cart.map((line) => ({ product_id: line.product_id, quantity: line.quantity, quantity_requested: line.quantity_requested, quantity_unit: line.quantity_unit, units_factor: line.units_factor, unit_price: line.unit_price, amount: line.quantity * line.unit_price, vat: 21 })),
+        }),
+      });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.error || "No se ha podido guardar el pedido.");
       setMessage(`Pedido ${body.code || body.id || "nuevo"} creado correctamente.`);
@@ -267,13 +354,20 @@ export default function ComercialPage() {
         {([["inicio", "Inicio", "Resumen de la ruta"], ["pedido", "Nuevo pedido", "Registrar una visita"], ["pedidos", "Mis pedidos", "Seguimiento y facturación"], ["clientes", "Clientes", "Ficha y contacto"], ["visitas", "Visitas", "Direcciones y actividad"]] as Array<[View, string, string]>).map(([key, label, hint]) => <button type="button" key={key} className={view === key ? "active" : ""} onClick={() => openView(key)}><b>{label}</b><small>{hint}</small><span>›</span></button>)}
       </nav>
       {user.role === "admin" && <a className="commercial-crm-link" href="/crm" target="_blank" rel="noreferrer">Abrir CRM completo <span>↗</span></a>}
-      <div className="commercial-menu-footer"><button type="button" onClick={logout}>Cerrar sesión</button><small>v2.0.25 · Producción</small></div>
+      <div className="commercial-menu-footer"><button type="button" onClick={logout}>Cerrar sesión</button><small>v{APP_VERSION} · Producción</small></div>
     </div>}
 
     <section className="commercial-tablet-content">
       {loading && <div className="commercial-loading" role="status"><span className="loading-spinner" />Cargando datos de la ruta…</div>}
       {error && <div className="commercial-error" role="alert">{error}<button type="button" onClick={() => void loadData()}>Reintentar</button></div>}
       {message && <div className="commercial-message" role="status">{message}</div>}
+
+      {view === "inicio" && <section className="commercial-shortcuts"><p className="eyebrow">ACCESOS RÁPIDOS</p><h2>¿Qué necesitas hacer?</h2><div><button type="button" onClick={() => openView("pedido")}><b>＋ Crear un pedido</b><span>Selecciona cliente, productos y entrega</span></button><button type="button" onClick={() => openView("clientes")}><b>⌕ Buscar un cliente</b><span>Consulta sus datos y prepara un pedido</span></button><button type="button" onClick={() => openView("visitas")}><b>⌖ Preparar una visita</b><span>Revisa direcciones y contactos de la ruta</span></button></div></section>}
+
+      {view === "pedido" && <section className="commercial-client-pick-card"><div><p className="eyebrow">CLIENTE DE LA VISITA</p><b>{selectedClient?.name || "Todavía no has seleccionado un cliente"}</b><small>{selectedClient ? `${selectedClient.contact ? `Contacto: ${selectedClient.contact} · ` : ""}${selectedClient.city || "Ciudad no indicada"} · ${selectedClient.phone || "Sin teléfono"}${selectedClient.email ? ` · ${selectedClient.email}` : ""}${Number(selectedClient.pending_invoice_total || 0) > 0 ? ` · Pendiente de cobro: ${euro(Number(selectedClient.pending_invoice_total))}` : ""}` : "Elige un cliente para consultar sus pedidos habituales."}</small></div>{selectedClient && <div className="commercial-client-contact-links">{selectedClient.phone && <a href={`tel:${String(selectedClient.phone).replace(/[^\d+]/g, "")}`}>Llamar</a>}{selectedClient.email && <a href={`mailto:${selectedClient.email}`}>Enviar correo</a>}</div>}<button type="button" className="commercial-primary-action" onClick={() => { setClientSearch(""); setShowClientPicker(true); }}>{selectedClient ? "Cambiar cliente" : "Seleccionar cliente"}</button></section>}
+      {view === "pedido" && showClientPicker && <div className="commercial-picker-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowClientPicker(false); }}><section className="commercial-picker" role="dialog" aria-modal="true" aria-label="Seleccionar cliente"><header><div><p className="eyebrow">CARTERA COMERCIAL</p><h2>Seleccionar cliente</h2></div><button type="button" onClick={() => setShowClientPicker(false)} aria-label="Cerrar">×</button></header><label>Buscar por nombre, ciudad, teléfono o correo<input autoFocus value={clientSearch} onChange={(event) => setClientSearch(event.target.value)} placeholder="Escribe para filtrar clientes…" /></label><div className="commercial-picker-list">{pickerClients.slice(0, 100).map((client) => <button type="button" key={client.id} onClick={() => chooseClient(client)}><b>{client.name}</b><span>{client.city || "Ciudad no indicada"} · {client.phone || "Sin teléfono"}</span>{Number(client.pending_invoice_total || 0) > 0 && <small>Pendiente de cobro: {euro(Number(client.pending_invoice_total))}</small>}</button>)}{!pickerClients.length && <p className="commercial-empty">No hay clientes que coincidan con la búsqueda.</p>}{pickerClients.length > 100 && <p className="commercial-empty">Hay más resultados; escribe parte del nombre para acotar la lista.</p>}</div></section></div>}
+      {view === "pedido" && selectedClientId && <section className="commercial-recurrent-card"><div className="commercial-recurrent-head"><div><p className="eyebrow">HISTORIAL DEL CLIENTE</p><h2>Lo que suele pedir</h2></div><span>{recurrentLoading ? "Consultando…" : `${recurrentItems.length} productos`}</span></div>{recurrentLoading ? <p className="commercial-empty">Cargando sus pedidos anteriores…</p> : recurrentError ? <div className="commercial-recurrent-error" role="alert"><span>{recurrentError}</span><button type="button" className="commercial-secondary-action" onClick={() => setRecurrentRetry((value) => value + 1)}>Reintentar</button></div> : recurrentItems.length ? <div className="commercial-recurrent-list">{recurrentItems.map((item) => { const draft = recurrentDrafts[Number(item.product_id)] || { quantity: String(item.last_quantity_requested || item.suggested_units || 1), unit: (item.last_quantity_unit || "unidad") as Line["quantity_unit"] }; const product = products.find((candidate) => Number(candidate.id) === Number(item.product_id)); const availableStock = Math.max(0, Number(product?.stock || 0) - Number(product?.stock_reserved || 0)); return <article key={item.product_id}><div><b>{item.name}</b><small>{item.order_count} pedidos · Último {formatDate(item.last_order_date)} · Última cantidad: {item.last_quantity_requested || item.suggested_units} {item.last_quantity_unit || "unidad"} · Último precio: {euro(Number(item.unit_price || 0))} · Disponible: {availableStock}</small></div><strong>{euro(Number(product?.unit_price || 0))}</strong><label>Unidades<input type="number" min="1" aria-label={`Cantidad de ${item.name}`} value={draft.quantity} onChange={(event) => setRecurrentDrafts((current) => ({ ...current, [Number(item.product_id)]: { ...draft, quantity: event.target.value } }))} /></label><label>Formato<select aria-label={`Formato de ${item.name}`} value={draft.unit} onChange={(event) => setRecurrentDrafts((current) => ({ ...current, [Number(item.product_id)]: { ...draft, unit: event.target.value as Line["quantity_unit"] } }))}><option value="unidad">Unidades</option><option value="caja">Cajas</option><option value="palet">Palés</option></select></label><button type="button" className="commercial-secondary-action" onClick={() => addRecurrentItem(item)}>Añadir al pedido</button></article>; })}</div> : <p className="commercial-empty">Aún no hay líneas de pedidos anteriores para este cliente. Puedes buscar cualquier producto del catálogo más abajo.</p>}</section>}
+      {view === "pedido" && cart.length > 0 && <section className="commercial-pricing-card"><div className="commercial-recurrent-head"><div><p className="eyebrow">REVISIÓN COMERCIAL</p><h2>Precios y margen del pedido</h2><p>El precio se puede ajustar para este pedido. Se comprueba el margen mínimo configurado para cada producto.</p></div><span>{cart.length} líneas · {euro(total)}</span></div><div className="commercial-pricing-list">{cart.map((line, index) => { const minimum = line.real_cost > 0 && line.min_margin_percent > 0 ? line.real_cost / (1 - Math.min(99.99, line.min_margin_percent) / 100) : 0; const actualMargin = line.real_cost > 0 && line.unit_price > 0 ? Math.max(-99, (1 - line.real_cost / line.unit_price) * 100) : null; const target = line.target_margin || (actualMargin === null ? "" : actualMargin.toFixed(1)); return <article key={`${line.product_id}-${line.quantity_unit}-${index}`}><div className="commercial-pricing-product"><b>{line.name}</b><small>{line.quantity_requested} {unitLabel(line.quantity_unit, line.quantity_requested)} · {line.quantity} unidades</small>{minimum > 0 && <small>Precio mínimo {euro(minimum)} · Margen mínimo {line.min_margin_percent}%</small>}</div><label>Precio / unidad<input aria-label={`Precio por unidad de ${line.name}`} type="number" min="0" step="0.01" value={line.unit_price} onChange={(event) => { const value = Number(event.target.value); setCart((current) => current.map((item, lineIndex) => lineIndex === index ? { ...item, unit_price: Number.isFinite(value) ? value : 0, target_margin: "" } : item)); }} /></label><label>Margen objetivo %<input aria-label={`Margen objetivo de ${line.name}`} type="number" min={line.min_margin_percent} max="99.9" step="0.1" value={target} disabled={line.real_cost <= 0} onChange={(event) => setCart((current) => current.map((item, lineIndex) => lineIndex === index ? { ...item, target_margin: event.target.value } : item))} /></label><button type="button" className="commercial-secondary-action" disabled={line.real_cost <= 0 || !line.target_margin} onClick={() => { const margin = Number(line.target_margin); if (!Number.isFinite(margin) || margin < line.min_margin_percent || margin >= 100) { setError(`El margen objetivo de ${line.name} debe estar entre ${line.min_margin_percent}% y menos del 100%.`); return; } const price = line.real_cost / (1 - margin / 100); setCart((current) => current.map((item, lineIndex) => lineIndex === index ? { ...item, unit_price: Number(price.toFixed(4)) } : item)); setError(""); }}>Aplicar margen</button><span className={minimum > 0 && line.unit_price + 0.000001 < minimum ? "commercial-margin-error" : "commercial-margin-ok"}>{actualMargin === null ? "Sin coste para calcular margen" : `Margen actual: ${actualMargin.toLocaleString("es-ES", { maximumFractionDigits: 1 })}%`}{minimum > 0 && line.unit_price + 0.000001 < minimum ? " · Inferior al mínimo" : ""}</span></article>; })}</div></section>}
 
       {view === "inicio" && <section className="commercial-dashboard">
         <div className="commercial-welcome"><div><p className="eyebrow">VISTA COMERCIAL · TABLET</p><h1>Hola, {user.username || "equipo"}</h1><p>Todo lo que necesitas para gestionar la ruta desde una sola pantalla.</p></div><button type="button" className="commercial-primary-action" onClick={() => openView("pedido")}>＋ Crear pedido</button></div>
@@ -288,7 +382,7 @@ export default function ComercialPage() {
       {view === "clientes" && <section className="commercial-list-view"><ListHead eyebrow="CARTERA COMERCIAL" title="Clientes" description={`${clients.length} clientes disponibles para la ruta.`} search={clientListSearch} onSearch={setClientListSearch} action="Actualizar" onAction={() => void loadData()} /><div className="commercial-client-grid">{filteredClients.map((client) => <article className="commercial-client-card" key={client.id}><span className="commercial-avatar">{String(client.name || "?").slice(0, 1).toUpperCase()}</span><div><h2>{client.name || "Cliente sin nombre"}</h2><p>{client.city || "Ciudad no indicada"}</p><small>{client.phone || "Teléfono no indicado"}</small></div><button type="button" onClick={() => { chooseClient(client); openView("pedido"); }}>Crear pedido <span>›</span></button></article>)}{!filteredClients.length && <p className="commercial-empty">No hay clientes que coincidan.</p>}</div></section>}
 
       {view === "visitas" && <section className="commercial-list-view"><ListHead eyebrow="RUTA COMERCIAL" title="Visitas" description="Direcciones de tus clientes para preparar la jornada." search={clientListSearch} onSearch={setClientListSearch} action="Actualizar" onAction={() => void loadData()} /><div className="commercial-visits-list">{filteredClients.map((client, index) => <article key={client.id}><span className="commercial-visit-number">{index + 1}</span><div><h2>{client.name || "Cliente sin nombre"}</h2><p>{client.address || "Dirección no indicada"}</p><small>{client.city || "Ciudad no indicada"} · {client.phone || "Sin teléfono"}</small></div><button type="button" onClick={() => { chooseClient(client); openView("pedido"); }}>Pedido <span>›</span></button></article>)}{!filteredClients.length && <p className="commercial-empty">No hay visitas que mostrar.</p>}</div></section>}
-      {selectedOrder && <OrderDetailModal order={selectedOrder} lines={selectedOrderLines} clients={clients} points={points} loading={orderDetailLoading} onClose={() => { setSelectedOrder(null); setSelectedOrderLines([]); }} onSave={saveOrderDetail} onStatusChange={changeOrderStatus} onConvert={convertOrderDocument} />}
+      {selectedOrder && <OrderDetailModal order={selectedOrder} lines={selectedOrderLines} clients={clients} points={points} loading={orderDetailLoading} onClose={() => { setSelectedOrder(null); setSelectedOrderLines([]); }} onSave={saveOrderDetail} onStatusChange={changeOrderStatus} onConvert={convertOrderDocument} onPayment={recordOrderPayment} />}
     </section>
   </main>;
 }
@@ -297,24 +391,65 @@ function OrderRow({ order, clients, detailed = false, onOpen }: { order: any; cl
   const client = clients.find((item) => Number(item.id) === Number(order.client_id));
   const status = String(order.status || "Pendiente");
   const billing = String(order.billing_status || "").toLowerCase().includes("fact") ? "Facturado" : "Sin facturar";
-  return <article className={`commercial-order-row${detailed ? " detailed" : ""}${onOpen ? " clickable" : ""}`} role={onOpen ? "button" : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={(event) => { if (onOpen && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onOpen(); } }}><span className="commercial-order-icon">▤</span><div><b>{order.code || `Pedido ${order.id}`}</b><h3>{client?.name || "Cliente no indicado"}</h3><small>Entrega {formatDate(order.delivery_date || order.created_at)} · {billing}</small></div><span className={`commercial-status ${status.toLowerCase().replaceAll(" ", "-")}`}>{status}</span><strong>{euro(Number(order.amount || 0))}</strong><span className="commercial-order-open">Abrir ficha ›</span></article>;
+  const collection = String(order.collection_status || "Sin factura");
+  const collectionClass = collection.toLowerCase().replaceAll(" ", "-");
+  return <article className={`commercial-order-row${detailed ? " detailed" : ""}${onOpen ? " clickable" : ""}`} role={onOpen ? "button" : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} onKeyDown={(event) => { if (onOpen && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onOpen(); } }}><span className="commercial-order-icon">▤</span><div><b>{order.code || `Pedido ${order.id}`}</b><h3>{client?.name || "Cliente no indicado"}</h3><small>Entrega {formatDate(order.delivery_date || order.created_at)} · {billing} · <span className={`commercial-collection-badge ${collectionClass}`}>{collection}{collection === "Cobro parcial" ? ` · Pendiente ${euro(Number(order.collection_outstanding_amount || 0))}` : ""}</span></small></div><span className={`commercial-status ${status.toLowerCase().replaceAll(" ", "-")}`}>{status}</span><strong>{euro(Number(order.amount || 0))}</strong><span className="commercial-order-open">Abrir ficha ›</span></article>;
 }
 
-function OrderDetailModal({ order, lines, clients, points, loading, onClose, onSave, onStatusChange, onConvert }: { order: any; lines: any[]; clients: any[]; points: any[]; loading: boolean; onClose: () => void; onSave: (changes: any) => Promise<void>; onStatusChange: (status: string) => Promise<void>; onConvert: (type: "invoice" | "delivery") => Promise<void> }) {
+function OrderDetailModal({ order, lines, clients, points, loading, onClose, onSave, onStatusChange, onConvert, onPayment }: { order: any; lines: any[]; clients: any[]; points: any[]; loading: boolean; onClose: () => void; onSave: (changes: any) => Promise<void>; onStatusChange: (status: string) => Promise<void>; onConvert: (type: "invoice" | "delivery") => Promise<void>; onPayment: (values: { amount: number; method: string; payment_date: string; reference: string }) => Promise<void> }) {
   const client = clients.find((item) => Number(item.id) === Number(order.client_id));
   const point = points.find((item) => Number(item.id) === Number(order.collection_point_id));
   const billing = String(order.billing_status || "").toLowerCase().includes("fact") ? "Facturado" : "Sin facturar";
+  const hasInvoice = Number(order.collection_invoice_id || 0) > 0;
+  const collection = String(order.collection_status || "Sin factura");
+  const outstanding = Math.max(0, Number(order.collection_outstanding_amount || 0));
   const [editing, setEditing] = useState(false);
+  const [paymentOpen, setPaymentOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [paymentDraft, setPaymentDraft] = useState({ amount: String(outstanding.toFixed(2)), method: "Efectivo", payment_date: today(), reference: "" });
   const [draft, setDraft] = useState({ delivery_date: String(order.delivery_date || "").slice(0, 10), address: order.address || point?.address || client?.address || "", notes: order.notes || "", loading_notes: order.loading_notes || order.notes || "", driver_notes: order.driver_notes || "", status: order.status || "Pendiente" });
-  useEffect(() => { setDraft({ delivery_date: String(order.delivery_date || "").slice(0, 10), address: order.address || point?.address || client?.address || "", notes: order.notes || "", loading_notes: order.loading_notes || order.notes || "", driver_notes: order.driver_notes || "", status: order.status || "Pendiente" }); }, [order, point?.address, client?.address]);
+  useEffect(() => {
+    setDraft({ delivery_date: String(order.delivery_date || "").slice(0, 10), address: order.address || point?.address || client?.address || "", notes: order.notes || "", loading_notes: order.loading_notes || order.notes || "", driver_notes: order.driver_notes || "", status: order.status || "Pendiente" });
+    setPaymentDraft((current) => ({ ...current, amount: String(Math.max(0, Number(order.collection_outstanding_amount || 0)).toFixed(2)) }));
+  }, [order, point?.address, client?.address]);
   async function run(action: () => Promise<void>) {
     setSaving(true); setActionError("");
     try { await action(); } catch (error: any) { setActionError(error?.message || "No se ha podido completar la acción."); } finally { setSaving(false); }
   }
+  async function submitPayment(event: FormEvent) {
+    event.preventDefault();
+    const amount = Number(paymentDraft.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > outstanding + 0.01) { setActionError(`Indica un importe entre 0,01 € y ${euro(outstanding)}.`); return; }
+    await run(async () => { await onPayment({ ...paymentDraft, amount }); setPaymentOpen(false); });
+  }
   const statuses = ["Nuevo", "Pendiente", "Confirmado", "Bloqueado", "Pospuesto", "Preparando", "Preparado", "Enviado", "En reparto", "Entregado", "Cancelado", "Facturado"];
-  return <div className="commercial-order-detail-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="commercial-order-detail" role="dialog" aria-modal="true" aria-label={`Detalle del pedido ${order.code || order.id}`}><header className="commercial-order-detail-head"><div><p className="eyebrow">FICHA DEL PEDIDO</p><h2>{order.code || `Pedido ${order.id}`}</h2><span>{client?.name || "Cliente no indicado"} · Entrega {formatDate(order.delivery_date || order.created_at)}</span></div><button type="button" className="commercial-detail-close" onClick={onClose} aria-label="Cerrar detalle">×</button></header>{loading && <div className="commercial-detail-loading" role="status"><span className="loading-spinner" />Cargando líneas y datos del pedido…</div>}<div className="commercial-order-detail-body"><div className="commercial-detail-main"><section className="commercial-detail-card"><div className="commercial-detail-card-head"><h3>Cliente y entrega</h3><button type="button" className="commercial-secondary-action" onClick={() => setEditing((value) => !value)}>{editing ? "Cancelar edición" : "Editar pedido"}</button></div><div className="commercial-detail-data"><div><small>Cliente</small><b>{client?.name || "—"}</b><span>{client?.city || "Ciudad no indicada"} · {client?.phone || "Teléfono no indicado"}</span></div><div><small>Dirección de entrega</small>{editing ? <input value={draft.address} onChange={(event) => setDraft((current) => ({ ...current, address: event.target.value }))} /> : <b>{draft.address || "Dirección no indicada"}</b>}</div><div><small>Fecha de entrega</small>{editing ? <input type="date" value={draft.delivery_date} onChange={(event) => setDraft((current) => ({ ...current, delivery_date: event.target.value }))} /> : <b>{formatDate(order.delivery_date || order.created_at)}</b>}</div><div><small>Lugar de entrega</small><b>{point?.name || point?.address || (order.collection_point_id ? `Ubicación #${order.collection_point_id}` : "No indicado")}</b></div></div>{editing ? <div className="commercial-detail-note-grid"><label className="commercial-detail-notes">Nota para almacén<textarea value={draft.loading_notes} onChange={(event) => setDraft((current) => ({ ...current, loading_notes: event.target.value }))} rows={3} /></label><label className="commercial-detail-notes">Nota para reparto<textarea value={draft.driver_notes} onChange={(event) => setDraft((current) => ({ ...current, driver_notes: event.target.value }))} rows={3} /></label><label className="commercial-detail-notes">Notas generales<textarea value={draft.notes} onChange={(event) => setDraft((current) => ({ ...current, notes: event.target.value }))} rows={3} /></label></div> : <div className="commercial-detail-note-grid"><div className="commercial-detail-notes"><small>Nota para almacén</small><p>{order.loading_notes || order.notes || "Sin indicaciones."}</p></div><div className="commercial-detail-notes"><small>Nota para reparto</small><p>{order.driver_notes || "Sin indicaciones."}</p></div></div>}{editing && <div className="commercial-detail-actions"><button type="button" className="commercial-primary-action" disabled={saving} onClick={() => void run(async () => { await onSave(draft); setEditing(false); })}>{saving ? "Guardando…" : "Guardar cambios"}</button></div>}</section><section className="commercial-detail-card"><div className="commercial-detail-card-head"><div><h3>Líneas del pedido</h3><span>{lines.length} referencias</span></div></div><div className="commercial-detail-lines">{lines.length ? lines.map((line) => <div className="commercial-detail-line" key={line.id}><div><b>{line.product_name}</b><small>{line.quantity_requested || line.quantity} {line.quantity_unit || "unidad"}{Number(line.units_factor || 1) > 1 ? ` · ${line.quantity} unidades` : ""}</small></div><span>{euro(Number(line.unit_price || 0))}</span><strong>{euro(Number(line.amount || Number(line.quantity || 0) * Number(line.unit_price || 0)))}</strong><em>{line.preparation_status || (Number(line.prepared) ? "Preparado" : "Pendiente")}</em></div>) : <p className="commercial-empty">{loading ? "Cargando líneas…" : "Este pedido no tiene líneas registradas."}</p>}</div><div className="commercial-detail-total"><span>Total del pedido</span><strong>{euro(Number(order.amount || lines.reduce((sum, line) => sum + Number(line.amount || Number(line.quantity || 0) * Number(line.unit_price || 0)), 0)))}</strong></div></section></div><aside className="commercial-detail-side"><section className="commercial-detail-card commercial-detail-actions-card"><h3>Estado y acciones</h3><label>Estado<select value={String(order.status || "Pendiente")} disabled={saving} onChange={(event) => void run(() => onStatusChange(event.target.value))}>{statuses.map((status) => <option key={status}>{status}</option>)}</select></label><div className="commercial-detail-status"><span className={`commercial-status ${String(order.status || "Pendiente").toLowerCase().replaceAll(" ", "-")}`}>{order.status || "Pendiente"}</span><span className={billing === "Facturado" ? "commercial-billing-done" : "commercial-billing-pending"}>{billing}</span></div><button type="button" className="commercial-primary-action" disabled={saving || billing === "Facturado"} onClick={() => void run(() => onConvert("invoice"))}>{saving ? "Procesando…" : billing === "Facturado" ? "Factura ya generada" : "Generar factura"}</button><button type="button" className="commercial-secondary-action" disabled={saving} onClick={() => void run(() => onConvert("delivery"))}>Generar albarán</button><p className="commercial-detail-help">Los cambios quedan registrados con el usuario comercial actual.</p></section>{actionError && <p className="commercial-error" role="alert">{actionError}</p>}</aside></div></section></div>;
+  return <div className="commercial-order-detail-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <section className="commercial-order-detail" role="dialog" aria-modal="true" aria-label={`Detalle del pedido ${order.code || order.id}`}>
+      <header className="commercial-order-detail-head"><div><p className="eyebrow">FICHA DEL PEDIDO</p><h2>{order.code || `Pedido ${order.id}`}</h2><span>{client?.name || "Cliente no indicado"} · Entrega {formatDate(order.delivery_date || order.created_at)}</span></div><button type="button" className="commercial-detail-close" onClick={onClose} aria-label="Cerrar detalle">×</button></header>
+      {loading && <div className="commercial-detail-loading" role="status"><span className="loading-spinner" />Cargando líneas y datos del pedido…</div>}
+      <div className="commercial-order-detail-body">
+        <div className="commercial-detail-main">
+          <section className="commercial-detail-card">
+            <div className="commercial-detail-card-head"><h3>Cliente y entrega</h3><button type="button" className="commercial-secondary-action" onClick={() => setEditing((value) => !value)}>{editing ? "Cancelar edición" : "Editar pedido"}</button></div>
+            <div className="commercial-detail-data"><div><small>Cliente</small><b>{client?.name || "—"}</b><span>{client?.city || "Ciudad no indicada"} · {client?.phone || "Teléfono no indicado"}</span></div><div><small>Dirección de entrega</small>{editing ? <input value={draft.address} onChange={(event) => setDraft((current) => ({ ...current, address: event.target.value }))} /> : <b>{draft.address || "Dirección no indicada"}</b>}</div><div><small>Fecha de entrega</small>{editing ? <input type="date" value={draft.delivery_date} onChange={(event) => setDraft((current) => ({ ...current, delivery_date: event.target.value }))} /> : <b>{formatDate(order.delivery_date || order.created_at)}</b>}</div><div><small>Lugar de entrega</small><b>{point?.name || point?.address || (order.collection_point_id ? `Ubicación #${order.collection_point_id}` : "No indicado")}</b></div></div>
+            {editing ? <div className="commercial-detail-note-grid"><label className="commercial-detail-notes">Nota para almacén<textarea value={draft.loading_notes} onChange={(event) => setDraft((current) => ({ ...current, loading_notes: event.target.value }))} rows={3} /></label><label className="commercial-detail-notes">Nota para reparto<textarea value={draft.driver_notes} onChange={(event) => setDraft((current) => ({ ...current, driver_notes: event.target.value }))} rows={3} /></label><label className="commercial-detail-notes">Notas generales<textarea value={draft.notes} onChange={(event) => setDraft((current) => ({ ...current, notes: event.target.value }))} rows={3} /></label></div> : <div className="commercial-detail-note-grid"><div className="commercial-detail-notes"><small>Nota para almacén</small><p>{order.loading_notes || order.notes || "Sin indicaciones."}</p></div><div className="commercial-detail-notes"><small>Nota para reparto</small><p>{order.driver_notes || "Sin indicaciones."}</p></div></div>}
+            {editing && <div className="commercial-detail-actions"><button type="button" className="commercial-primary-action" disabled={saving} onClick={() => void run(async () => { await onSave(draft); setEditing(false); })}>{saving ? "Guardando…" : "Guardar cambios"}</button></div>}
+          </section>
+          <section className="commercial-detail-card"><div className="commercial-detail-card-head"><div><h3>Líneas del pedido</h3><span>{lines.length} referencias</span></div></div><div className="commercial-detail-lines">{lines.length ? lines.map((line) => <div className="commercial-detail-line" key={line.id}><div><b>{line.product_name}</b><small>{line.quantity_requested || line.quantity} {line.quantity_unit || "unidad"}{Number(line.units_factor || 1) > 1 ? ` · ${line.quantity} unidades` : ""}</small></div><span>{euro(Number(line.unit_price || 0))}</span><strong>{euro(Number(line.amount || Number(line.quantity || 0) * Number(line.unit_price || 0)))}</strong><em>{line.preparation_status || (Number(line.prepared) ? "Preparado" : "Pendiente")}</em></div>) : <p className="commercial-empty">{loading ? "Cargando líneas…" : "Este pedido no tiene líneas registradas."}</p>}</div><div className="commercial-detail-total"><span>Total del pedido</span><strong>{euro(Number(order.amount || lines.reduce((sum, line) => sum + Number(line.amount || Number(line.quantity || 0) * Number(line.unit_price || 0)), 0)))}</strong></div></section>
+        </div>
+        <aside className="commercial-detail-side">
+          <section className="commercial-detail-card commercial-detail-actions-card"><h3>Estado y acciones</h3><label>Estado<select value={String(order.status || "Pendiente")} disabled={saving} onChange={(event) => void run(() => onStatusChange(event.target.value))}>{statuses.map((status) => <option key={status}>{status}</option>)}</select></label><div className="commercial-detail-status"><span className={`commercial-status ${String(order.status || "Pendiente").toLowerCase().replaceAll(" ", "-")}`}>{order.status || "Pendiente"}</span><span className={billing === "Facturado" ? "commercial-billing-done" : "commercial-billing-pending"}>{billing}</span></div>
+            <section className="commercial-collection-status"><b>Estado del cobro</b><strong className={collection === "Cobrado" ? "commercial-billing-done" : collection === "Sin factura" ? "commercial-collection-none" : "commercial-billing-pending"}>{collection}</strong>{order.collection_invoice_code && <small>Factura {order.collection_invoice_code}</small>}{collection !== "Sin factura" && <small>{euro(Number(order.collection_paid_amount || 0))} cobrado · {euro(outstanding)} pendiente</small>}</section>
+            <button type="button" className="commercial-primary-action" disabled={saving || hasInvoice} onClick={() => void run(() => onConvert("invoice"))}>{saving ? "Procesando…" : hasInvoice ? "Factura ya generada" : "Generar factura"}</button>
+            {hasInvoice && outstanding > 0 && !["Cancelado", "Anulada"].includes(String(order.status)) && <button type="button" className="commercial-secondary-action" disabled={saving} onClick={() => { setActionError(""); setPaymentOpen((value) => !value); }}>{paymentOpen ? "Cancelar cobro" : "Registrar cobro"}</button>}
+            {paymentOpen && <form className="commercial-payment-form" onSubmit={(event) => void submitPayment(event)}><label>Importe (€)<input type="number" min="0.01" max={outstanding} step="0.01" required value={paymentDraft.amount} onChange={(event) => setPaymentDraft((current) => ({ ...current, amount: event.target.value }))} /></label><label>Medio de pago<select value={paymentDraft.method} onChange={(event) => setPaymentDraft((current) => ({ ...current, method: event.target.value }))}>{["Efectivo", "Tarjeta", "Transferencia", "Bizum", "Otro"].map((method) => <option key={method}>{method}</option>)}</select></label><label>Fecha<input type="date" required value={paymentDraft.payment_date} onChange={(event) => setPaymentDraft((current) => ({ ...current, payment_date: event.target.value }))} /></label><label>Referencia o nota<input value={paymentDraft.reference} onChange={(event) => setPaymentDraft((current) => ({ ...current, reference: event.target.value }))} placeholder="Opcional" /></label><small>Como máximo puedes registrar el pendiente: {euro(outstanding)}.</small><button type="submit" className="commercial-primary-action" disabled={saving}>{saving ? "Registrando…" : "Confirmar cobro"}</button></form>}
+            <button type="button" className="commercial-secondary-action" disabled={saving} onClick={() => void run(() => onConvert("delivery"))}>Generar albarán</button><p className="commercial-detail-help">Los cambios quedan registrados con el usuario comercial actual.</p>
+          </section>{actionError && <p className="commercial-error" role="alert">{actionError}</p>}
+        </aside>
+      </div>
+    </section>
+  </div>;
 }
 
 function ListHead({ eyebrow, title, description, search, onSearch, action, onAction }: { eyebrow: string; title: string; description: string; search: string; onSearch: (value: string) => void; action: string; onAction: () => void }) {
