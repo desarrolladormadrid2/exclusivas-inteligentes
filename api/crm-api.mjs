@@ -1880,7 +1880,7 @@ function lookupSelectFor(resource, profile = "") {
   return listColumnsCache.get(cacheKey);
 }
 const ORDER_COLLECTION_JOIN = `LEFT JOIN (
-  SELECT order_id,invoice_id,invoice_code,invoice_amount,paid_amount,invoice_status
+  SELECT order_id,invoice_id,invoice_code,invoice_amount,paid_amount,invoice_status,payment_methods
   FROM (
     SELECT relation.order_id,i.id AS invoice_id,i.code AS invoice_code,i.amount AS invoice_amount,i.status AS invoice_status,
       COALESCE((SELECT SUM(payment.amount) FROM payments payment WHERE payment.invoice_id=i.id AND CAST(COALESCE(payment.deleted,0) AS INTEGER)=0 AND COALESCE(payment.status,'Aplicado')<>'Anulado' AND payment.voided_at IS NULL),0) AS paid_amount,
