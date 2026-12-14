@@ -2481,7 +2481,9 @@ export async function crmApiHandler(req, res) {
         if (body.__readError) return send(res, 413, { error: body.__readError });
         const fileBase64 = String(body.file_base64 || "");
         if (Buffer.byteLength(fileBase64, "utf8") > 16 * 1024 * 1024) return send(res, 413, { error: "El documento no puede superar 12 MB." });
-        const extracted = await extractSupplierPurchaseOrder({ fileName: body.file_name, mimeType: body.mime_type, fileBase64, apiKey: body.api_key, model: body.model });
+        let extracted;
+        try { extracted = await extractSupplierPurchaseOrder({ fileName: body.file_name, mimeType: body.mime_type, fileBase64, apiKey: body.api_key, model: body.model }); }
+        catch (error) { return send(res, Number(error?.statusCode || 502), { error: error?.message || "Gemini no ha podido leer el documento." }); }
         const supplierMatch = findOcrSupplierMatch(extracted.supplier_name);
         const supplierId = Number(supplierMatch.supplier?.id || 0);
         return send(res, 200, {

@@ -40,13 +40,19 @@ function safeDate(value) {
   return `${match[3]}-${match[2].padStart(2, "0")}-${match[1].padStart(2, "0")}`;
 }
 
+function extractionError(message, statusCode) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+}
+
 export async function extractSupplierPurchaseOrder({ fileName, mimeType, fileBase64, apiKey, model, fetchImpl = fetch }) {
   const key = String(apiKey || "").trim();
   const modelId = String(model || "gemini-3.5-flash-lite").trim();
-  if (key.length < 20 || key.length > 256 || /[\r\n]/.test(key)) throw new Error("Introduce una API key válida de Gemini.");
-  if (!/^[a-zA-Z0-9._-]{3,100}$/.test(modelId)) throw new Error("El modelo seleccionado no tiene un formato válido.");
-  if (!new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]).has(String(mimeType || "").toLowerCase())) throw new Error("El documento debe ser PDF, JPG, PNG o WebP.");
-  if (!/^[a-z0-9+/]+=*$/i.test(String(fileBase64 || ""))) throw new Error("No se ha podido leer el documento seleccionado.");
+  if (key.length < 20 || key.length > 256 || /[\r\n]/.test(key)) throw extractionError("Introduce una API key válida de Gemini.", 400);
+  if (!/^[a-zA-Z0-9._-]{3,100}$/.test(modelId)) throw extractionError("El modelo seleccionado no tiene un formato válido.", 400);
+  if (!new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]).has(String(mimeType || "").toLowerCase())) throw extractionError("El documento debe ser PDF, JPG, PNG o WebP.", 400);
+  if (!/^[a-z0-9+/]+=*$/i.test(String(fileBase64 || ""))) throw extractionError("No se ha podido leer el documento seleccionado.", 400);
 
   const prompt = [
     "Lee este documento de compra a proveedor y extrae el pedido en el JSON solicitado.",
@@ -72,23 +78,23 @@ export async function extractSupplierPurchaseOrder({ fileName, mimeType, fileBas
       }),
     });
   } catch (error) {
-    if (error?.name === "AbortError") throw new Error("La lectura ha tardado demasiado. Prueba con un documento más pequeño o con menos páginas.");
-    throw new Error("No se pudo conectar con Gemini. Comprueba la conexión y vuelve a intentarlo.");
+    if (error?.name === "AbortError") throw extractionError("La lectura ha tardado demasiado. Prueba con un documento más pequeño o con menos páginas.", 504);
+    throw extractionError("No se pudo conectar con Gemini. Comprueba la conexión y vuelve a intentarlo.", 502);
   } finally {
     clearTimeout(timeout);
   }
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401 || response.status === 403) throw new Error("Gemini no ha aceptado la API key o el acceso a ese modelo.");
-    if (response.status === 429) throw new Error("Se ha alcanzado el límite gratuito temporal de Gemini. Espera un poco o prueba otro modelo.");
-    throw new Error(safeText(payload?.error?.message, 300) || "Gemini no ha podido leer el documento.");
+    if (response.status === 401 || response.status === 403) throw extractionError("Gemini no ha aceptado la API key o el acceso a ese modelo.", 401);
+    if (response.status === 429) throw extractionError("Se ha alcanzado el límite gratuito temporal de Gemini. Espera un poco o prueba otro modelo.", 429);
+    throw extractionError(safeText(payload?.error?.message, 300) || "Gemini no ha podido leer el documento.", 502);
   }
   const raw = payload?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("").trim();
-  if (!raw) throw new Error("Gemini no ha devuelto líneas legibles. Comprueba la calidad del documento.");
+  if (!raw) throw extractionError("Gemini no ha devuelto líneas legibles. Comprueba la calidad del documento.", 422);
   let extracted;
   try { extracted = JSON.parse(raw); }
-  catch { throw new Error("La respuesta de Gemini no tiene un formato válido. Vuelve a intentarlo o cambia de modelo."); }
+  catch { throw extractionError("La respuesta de Gemini no tiene un formato válido. Vuelve a intentarlo o cambia de modelo.", 502); }
   const lines = Array.isArray(extracted.lines) ? extracted.lines.slice(0, MAX_EXTRACTED_LINES).map((line) => ({
     supplier_product_name: safeText(line.supplier_product_name, 180),
     supplier_ref: safeText(line.supplier_ref, 120),
@@ -98,7 +104,7 @@ export async function extractSupplierPurchaseOrder({ fileName, mimeType, fileBas
     amount: Number.isFinite(Number(line.amount)) ? Math.max(0, Number(line.amount)) : 0,
     source_text: safeText(line.source_text, 500),
   })).filter((line) => line.supplier_product_name || line.supplier_ref || line.source_text) : [];
-  if (!lines.length) throw new Error("No se detectaron líneas de producto. Prueba con un escaneo más nítido.");
+  if (!lines.length) throw extractionError("No se detectaron líneas de producto. Prueba con un escaneo más nítido.", 422);
   return {
     supplier_name: safeText(extracted.supplier_name, 180),
     order_code: safeText(extracted.order_code, 100),
