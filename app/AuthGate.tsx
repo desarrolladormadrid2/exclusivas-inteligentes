@@ -32,6 +32,18 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
     setSessionReady(true);
   }, []);
   useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    navigator.serviceWorker.getRegistrations().then(async (registrations) => {
+      await Promise.all(registrations
+        .filter((registration) => {
+          const script = registration.active?.scriptURL || registration.waiting?.scriptURL || registration.installing?.scriptURL || "";
+          return script.endsWith("/pwa/sw.js") || script.endsWith("/cliente/sw.js");
+        })
+        .map((registration) => registration.unregister()));
+      await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+    }).catch(() => undefined);
+  }, []);
+  useEffect(() => {
     if (!sessionReady || user?.role !== "repartidor" || currentPath === "/reparto" || currentPath === "/pwa" || currentPath === "/cliente") return;
     window.location.replace("/reparto");
   }, [currentPath, sessionReady, user]);

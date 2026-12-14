@@ -100,7 +100,7 @@ try {
     const runtime = await get("runtime/database");
     check(version.ok && version.environment === "production", `Versión no válida: ${JSON.stringify(version)}`);
     check(runtime.source === "SQLite local", `Producción no usa SQLite local: ${JSON.stringify(runtime)}`);
-    for (const asset of ["/cliente/sw.js", "/cliente/manifest.webmanifest"]) {
+    for (const asset of ["/sw.js", "/manifest.webmanifest"]) {
       const response = await fetch(`${baseUrl}${asset}`);
       check(response.ok, `${asset} devuelve ${response.status}`);
     }

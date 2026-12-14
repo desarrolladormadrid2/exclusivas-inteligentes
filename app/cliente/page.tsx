@@ -21,11 +21,6 @@ type RegistrationStatus = {
   message?: string;
 };
 
-type InstallPromptEvent = Event & {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-};
-
 const EMPTY_REGISTRATION = {
   company_name: "",
   commercial_name: "",
@@ -62,8 +57,6 @@ export default function CustomerPwaPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
-  const [installed, setInstalled] = useState(false);
   const [registrationStatus, setRegistrationStatus] = useState<RegistrationStatus | null>(null);
 
   useEffect(() => {
@@ -72,26 +65,6 @@ export default function CustomerPwaPage() {
       const raw = localStorage.getItem("excluvas.portal.registration");
       if (raw) setRegistrationStatus(JSON.parse(raw) as RegistrationStatus);
     } catch {}
-    const onBeforeInstallPrompt = (event: Event) => {
-      event.preventDefault();
-      setInstallPrompt(event as InstallPromptEvent);
-    };
-    const onAppInstalled = () => {
-      setInstalled(true);
-      setInstallPrompt(null);
-    };
-    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
-    window.addEventListener("appinstalled", onAppInstalled);
-    if (window.matchMedia("(display-mode: standalone)").matches) setInstalled(true);
-    return () => {
-      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
-      window.removeEventListener("appinstalled", onAppInstalled);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!("serviceWorker" in navigator)) return;
-    navigator.serviceWorker.register("/cliente/sw.js", { scope: "/cliente/" }).catch(() => undefined);
   }, []);
 
   function updateRegistration(field: keyof typeof EMPTY_REGISTRATION, value: string) {
@@ -171,13 +144,6 @@ export default function CustomerPwaPage() {
     }
   }
 
-  async function installApp() {
-    if (!installPrompt) return;
-    await installPrompt.prompt();
-    await installPrompt.userChoice;
-    setInstallPrompt(null);
-  }
-
   if (session === undefined) {
     return <main className="customer-pwa-loading"><span className="pwa-entry-mark">E</span><span>Comprobando tu sesión…</span></main>;
   }
@@ -235,10 +201,7 @@ export default function CustomerPwaPage() {
             {registrationStatus.status === "Pendiente de validar" && <button type="button" onClick={() => { setEmail(registrationStatus.email); setMode("login"); setMessage("Cuando el CRM valide tu ficha podrás entrar desde aquí."); }}>Comprobar acceso</button>}
           </section>}
         </div>
-        <footer className="customer-pwa-footer">
-          {installPrompt && !installed ? <button type="button" className="customer-pwa-install" onClick={installApp}>＋ Instalar app de cliente</button> : <span>Conexión segura con el CRM</span>}
-          <a href="/web">Volver a la web</a>
-        </footer>
+        <footer className="customer-pwa-footer"><span>Área de cliente · Aplicación Exclusivas Inteligentes</span><a href="/pwa">Inicio de la aplicación</a></footer>
       </section>
     </main>
   );

@@ -6973,7 +6973,7 @@ body.reparto-modal-open {
   .warehouse-nav-label small { display: none; }
 }
 
-/* Entrada PWA para tablet y móvil: mantiene el acceso de trabajo separado del CRM completo. */
+/* Entrada y navegación de la PWA única para equipo y clientes. */
 .pwa-auth-shell { min-height: 100dvh; }
 .pwa-entry-page {
   min-height: 100dvh;
@@ -7002,6 +7002,16 @@ body.reparto-modal-open {
 .pwa-entry-kicker { color: #b91c1c; font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 .pwa-entry-intro h1 { margin: 0; color: #1e2b30; font-size: clamp(24px, 5vw, 32px); letter-spacing: -.04em; line-height: 1.05; }
 .pwa-entry-intro p { max-width: 430px; margin: 0; color: #6d7c82; font-size: 13px; line-height: 1.45; }
+.pwa-entry-options { display: grid; gap: 20px; }
+.pwa-entry-session-actions { display: grid; justify-items: start; gap: 8px; }
+.pwa-entry-option-title { color: #233239; font-size: 13px; }
+.pwa-customer-entry { display: grid; gap: 7px; border-top: 1px solid #e1e6e8; padding-top: 18px; }
+.pwa-customer-entry p { margin: 0; color: #6d7c82; font-size: 12px; line-height: 1.45; }
+.pwa-customer-entry a,
+.pwa-customer-session-link { color: #8e1717; text-decoration: none; font-size: 12px; font-weight: 700; }
+.pwa-customer-entry a:hover,
+.pwa-customer-session-link:hover { text-decoration: underline; }
+.pwa-customer-session-link { padding: 8px 0; }
 .pwa-view-grid { display: grid; gap: 10px; }
 .pwa-view-card { min-height: 86px; display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 13px; border: 1px solid #d8e0e2; background: #fbfcfc; color: #233239; text-align: left; cursor: pointer; }
 .pwa-view-card:hover,
@@ -7045,7 +7055,7 @@ body.reparto-modal-open {
   .pwa-entry-footer { align-items: flex-start; flex-direction: column; gap: 5px; }
 }
 
-/* PWA independiente para clientes. El área autenticada reutiliza el portal de pedidos existente. */
+/* Portal de clientes dentro de la PWA única. */
 .customer-pwa-loading { min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 10px; background: #eef2f3; color: #64747a; font-size: 12px; }
 .customer-pwa-page { min-height: 100dvh; background: #eef2f3; color: #18252a; display: flex; justify-content: center; padding: 24px 16px; }
 .customer-pwa-shell { width: min(100%, 640px); display: flex; flex-direction: column; gap: 16px; }

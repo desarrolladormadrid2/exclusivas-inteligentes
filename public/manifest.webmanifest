@@ -1,7 +1,7 @@
 {
-  "name": "Exclusivas Inteligentes · Operativa móvil",
-  "short_name": "Exclusivas móvil",
-  "description": "Vista móvil de almacén y reparto conectada al CRM de Exclusivas Inteligentes.",
+  "name": "Exclusivas Inteligentes",
+  "short_name": "Exclusivas",
+  "description": "Aplicación única de Exclusivas Inteligentes para el equipo y los clientes.",
   "lang": "es",
   "start_url": "/pwa",
   "id": "/pwa",
@@ -10,7 +10,7 @@
   "orientation": "any",
   "background_color": "#eef2f3",
   "theme_color": "#b91c1c",
-  "categories": ["business", "productivity"],
+  "categories": ["business", "shopping", "productivity"],
   "icons": [
     {
       "src": "/pwa-icon.svg",
