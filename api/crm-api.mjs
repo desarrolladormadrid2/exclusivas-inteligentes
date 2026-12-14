@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRemoteDatabaseSync } from "../remote-db-sync.mjs";
 import { calculateInvoiceTotals } from "./invoice-totals.mjs";
+import { extractSupplierPurchaseOrder } from "./ocr-purchase-order.mjs";
 import { createCommercialDocumentPdf as renderCommercialDocumentPdf, createSupplierPurchasePdf } from "./document-pdf.mjs";
 const APP_VERSION = (() => {
   try {
@@ -2398,6 +2399,65 @@ const read = (req) =>
     req.on("data", (c) => (s += c));
     req.on("end", () => ok(s ? JSON.parse(s) : {}));
   });
+const readJsonLimited = (req, limitBytes) => new Promise((resolve, reject) => {
+  let size = 0;
+  const chunks = [];
+  let tooLarge = false;
+  req.on("data", (chunk) => {
+    size += chunk.length;
+    if (size > limitBytes) tooLarge = true;
+    else if (!tooLarge) chunks.push(chunk);
+  });
+  req.on("end", () => {
+    if (tooLarge) return reject(new Error("El archivo es demasiado grande para procesarlo."));
+    try { resolve(size ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}); }
+    catch { reject(new Error("La solicitud no tiene un formato válido.")); }
+  });
+  req.on("error", reject);
+});
+function normalizeOcrMatch(value) {
+  return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es-ES").replace(/[^a-z0-9]+/g, " ").trim();
+}
+function ocrSimilarity(left, right) {
+  const a = normalizeOcrMatch(left), b = normalizeOcrMatch(right);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const aTokens = new Set(a.split(/\s+/)), bTokens = new Set(b.split(/\s+/));
+  const overlap = [...aTokens].filter((token) => bTokens.has(token)).length / Math.max(aTokens.size, bTokens.size);
+  if (a.length > 180 || b.length > 180) return overlap;
+  const previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= a.length; row += 1) {
+    let diagonal = previous[0];
+    previous[0] = row;
+    for (let column = 1; column <= b.length; column += 1) {
+      const above = previous[column];
+      previous[column] = Math.min(previous[column] + 1, previous[column - 1] + 1, diagonal + (a[row - 1] === b[column - 1] ? 0 : 1));
+      diagonal = above;
+    }
+  }
+  const edit = 1 - previous[b.length] / Math.max(a.length, b.length);
+  return Math.max(edit * 0.72 + overlap * 0.28, overlap * 0.9);
+}
+function findOcrSupplierMatch(name) {
+  const suppliers = db.prepare("SELECT id,name FROM suppliers WHERE CAST(COALESCE(deleted,0) AS INTEGER)=0 AND COALESCE(active,1)=1 ORDER BY name COLLATE NOCASE LIMIT 500").all();
+  const candidates = suppliers.map((supplier) => ({ id: Number(supplier.id), name: supplier.name, score: ocrSimilarity(name, supplier.name) })).sort((a, b) => b.score - a.score).slice(0, 8);
+  return { supplier: candidates[0]?.score >= 0.72 ? candidates[0] : null, candidates };
+}
+function findOcrProductCandidates(query, supplierId = 0, supplierRef = "") {
+  const activeFilter = "CAST(COALESCE(p.deleted,0) AS INTEGER)=0 AND CAST(COALESCE(p.active,1) AS INTEGER)=1 AND LOWER(COALESCE(p.product_status,'Activo')) NOT IN ('inactivo','baja','descatalogado')";
+  const products = supplierId
+    ? db.prepare(`SELECT p.id,p.name,p.sku,p.unit,p.purchase_format,spa.id alias_id,spa.alias_name,spa.supplier_ref alias_supplier_ref,spa.quantity_unit alias_quantity_unit,spa.units_per_order,ps.supplier_ref product_supplier_ref FROM products p LEFT JOIN supplier_product_aliases spa ON spa.product_id=p.id AND spa.supplier_id=? AND CAST(COALESCE(spa.active,1) AS INTEGER)=1 LEFT JOIN product_suppliers ps ON ps.product_id=p.id AND ps.supplier_id=? AND CAST(COALESCE(ps.active,1) AS INTEGER)=1 WHERE ${activeFilter} ORDER BY p.name COLLATE NOCASE LIMIT 5000`).all(supplierId, supplierId)
+    : db.prepare(`SELECT p.id,p.name,p.sku,p.unit,p.purchase_format,NULL alias_id,NULL alias_name,NULL alias_supplier_ref,NULL alias_quantity_unit,1 units_per_order,NULL product_supplier_ref FROM products p WHERE ${activeFilter} ORDER BY p.name COLLATE NOCASE LIMIT 5000`).all();
+  const normalizedQuery = normalizeOcrMatch(query), normalizedRef = normalizeOcrMatch(supplierRef);
+  return products.map((product) => {
+    const ref = String(product.alias_supplier_ref || product.product_supplier_ref || "").trim();
+    const refMatch = [product.alias_supplier_ref, product.product_supplier_ref].some((value) => normalizeOcrMatch(value) === normalizedRef) && normalizedRef ? 1 : 0;
+    const skuMatch = normalizeOcrMatch(product.sku) === normalizedQuery && normalizedQuery ? 1 : 0;
+    const nameScore = Math.max(ocrSimilarity(query, product.alias_name), ocrSimilarity(query, product.name), ocrSimilarity(supplierRef, product.sku));
+    const score = Math.max(refMatch, skuMatch, nameScore);
+    return { product_id: Number(product.id), product_name: product.name, sku: product.sku || "", quantity_unit: product.alias_quantity_unit || product.purchase_format || product.unit || "unidad", supplier_alias_id: Number(product.alias_id || 0) || null, supplier_ref: ref, alias_name: product.alias_name || "", units_per_order: Number(product.units_per_order || 1), score: Number(score.toFixed(3)) };
+  }).sort((a, b) => b.score - a.score || a.product_name.localeCompare(b.product_name, "es")).slice(0, 8);
+}
 export async function crmApiHandler(req, res) {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
@@ -2413,6 +2473,24 @@ export async function crmApiHandler(req, res) {
     try {
       if (p[1] === "version" && req.method === "GET") {
         return send(res, 200, { ok: true, version: APP_VERSION, environment: process.env.NODE_ENV || "production", database: databaseSource() });
+      }
+      if (p[1] === "ocr" && p[2] === "purchase-order" && p[3] === "analyze" && req.method === "POST") {
+        const contentLength = Number(req.headers["content-length"] || 0);
+        if (contentLength > 18 * 1024 * 1024) return send(res, 413, { error: "El documento no puede superar 12 MB." });
+        const body = await readJsonLimited(req, 18 * 1024 * 1024).catch((error) => ({ __readError: error.message }));
+        if (body.__readError) return send(res, 413, { error: body.__readError });
+        const fileBase64 = String(body.file_base64 || "");
+        if (Buffer.byteLength(fileBase64, "utf8") > 16 * 1024 * 1024) return send(res, 413, { error: "El documento no puede superar 12 MB." });
+        const extracted = await extractSupplierPurchaseOrder({ fileName: body.file_name, mimeType: body.mime_type, fileBase64, apiKey: body.api_key, model: body.model });
+        const supplierMatch = findOcrSupplierMatch(extracted.supplier_name);
+        const supplierId = Number(supplierMatch.supplier?.id || 0);
+        return send(res, 200, {
+          ...extracted,
+          supplier_id: supplierId || null,
+          supplier_match_score: Number(supplierMatch.supplier?.score || 0),
+          supplier_candidates: supplierMatch.candidates,
+          lines: extracted.lines.map((line) => ({ ...line, candidates: findOcrProductCandidates(line.supplier_product_name, supplierId, line.supplier_ref) })),
+        });
       }
       if (p[1] === "geocode" && req.method === "GET") {
         const requestUrl = new URL(req.url, "http://local");
@@ -2572,16 +2650,22 @@ export async function crmApiHandler(req, res) {
         const order = db.prepare("SELECT id FROM purchase_orders WHERE id=? AND CAST(COALESCE(deleted,0) AS INTEGER)=0").get(purchaseOrderId);
         if (!order) return send(res, 404, { error: "Pedido de compra no encontrado" });
         const body = await read(req);
-        const fileName = String(body.file_name || "factura-proveedor.pdf").replace(/[<>:\"/\\|?*\x00-\x1f]/g, "_").slice(0, 180);
+        const fileName = String(body.file_name || "documento-proveedor.pdf").replace(/[<>:\"/\\|?*\x00-\x1f]/g, "_").slice(0, 180);
         const fileData = String(body.file_data || "");
-        const match = fileData.match(/^data:application\/pdf;base64,([a-z0-9+/=]+)$/i);
-        if (!match || !fileName.toLowerCase().endsWith(".pdf")) return send(res, 400, { error: "Adjunta un archivo PDF válido." });
-        const file = Buffer.from(match[1], "base64");
-        if (!file.length || file.length > 15 * 1024 * 1024) return send(res, 413, { error: "El PDF debe pesar menos de 15 MB." });
-        if (file.subarray(0, 5).toString("ascii") !== "%PDF-") return send(res, 400, { error: "El archivo no contiene un PDF válido." });
+        const match = fileData.match(/^data:(application\/pdf|image\/jpeg|image\/png|image\/webp);base64,([a-z0-9+/=]+)$/i);
+        if (!match) return send(res, 400, { error: "Adjunta un archivo PDF válido. También se permiten imágenes JPG, PNG o WebP." });
+        const mimeType = match[1].toLowerCase();
+        const encodedFile = match[2];
+        const file = Buffer.from(encodedFile, "base64");
+        if (!file.length || file.length > 12 * 1024 * 1024) return send(res, 413, { error: "El adjunto debe pesar menos de 12 MB." });
+        const validSignature = mimeType === "application/pdf" ? file.subarray(0, 5).toString("ascii") === "%PDF-"
+          : mimeType === "image/jpeg" ? file[0] === 0xff && file[1] === 0xd8 && file[2] === 0xff
+          : mimeType === "image/png" ? file.subarray(0, 8).toString("hex") === "89504e470d0a1a0a"
+          : file.subarray(0, 4).toString("ascii") === "RIFF" && file.subarray(8, 12).toString("ascii") === "WEBP";
+        if (!validSignature) return send(res, 400, { error: "El contenido del fichero no coincide con su formato." });
         const now = new Date().toISOString();
-        const created = db.prepare("INSERT INTO purchase_order_attachments(purchase_order_id,file_name,mime_type,file_data,file_size,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?)").run(purchaseOrderId, fileName, "application/pdf", match[1], file.length, actor, now);
-        const attachment = { id: Number(created.lastInsertRowid), purchase_order_id: purchaseOrderId, file_name: fileName, mime_type: "application/pdf", file_size: file.length, uploaded_by: actor, created_at: now };
+        const created = db.prepare("INSERT INTO purchase_order_attachments(purchase_order_id,file_name,mime_type,file_data,file_size,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?)").run(purchaseOrderId, fileName, mimeType, encodedFile, file.length, actor, now);
+        const attachment = { id: Number(created.lastInsertRowid), purchase_order_id: purchaseOrderId, file_name: fileName, mime_type: mimeType, file_size: file.length, uploaded_by: actor, created_at: now };
         recordAudit(actor, "POST", `purchase_orders/${purchaseOrderId}/attachments/${attachment.id}`, "Adjuntar factura de proveedor", JSON.stringify({ file_name: fileName, file_size: file.length }));
         return send(res, 201, attachment);
       }
@@ -2589,8 +2673,8 @@ export async function crmApiHandler(req, res) {
         const attachment = db.prepare("SELECT file_name,mime_type,file_data FROM purchase_order_attachments WHERE id=?").get(Number(p[2]));
         if (!attachment) return send(res, 404, { error: "Adjunto no encontrado" });
         const file = Buffer.from(String(attachment.file_data || ""), "base64");
-        const safeName = String(attachment.file_name || "factura-proveedor.pdf").replace(/[\r\n\"]+/g, "_");
-        res.writeHead(200, { "Content-Type": "application/pdf", "Content-Length": file.length, "Content-Disposition": `inline; filename="${safeName}"`, "X-Content-Type-Options": "nosniff" });
+        const safeName = String(attachment.file_name || "documento-proveedor").replace(/[\r\n\"]+/g, "_");
+        res.writeHead(200, { "Content-Type": attachment.mime_type || "application/octet-stream", "Content-Length": file.length, "Content-Disposition": `inline; filename="${safeName}"`, "X-Content-Type-Options": "nosniff" });
         res.end(file);
         return;
       }
