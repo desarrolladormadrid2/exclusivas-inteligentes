@@ -307,8 +307,8 @@ input[type="checkbox"] { accent-color: #b91c1c; }
 .commercial-picker header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .commercial-picker h2 { margin: 3px 0; color: #1d313a; font-size: 22px; font-weight: 500; }
 .commercial-picker header button { width: 36px; height: 36px; border: 1px solid #cbd8dc; background: #fff; color: #a52323; cursor: pointer; font-size: 22px; }
-.commercial-picker label, .commercial-payment-form label, .commercial-recurrent-list label, .commercial-pricing-list label { display: grid; gap: 5px; color: #536b76; font-size: 12px; font-weight: 700; }
-.commercial-picker input, .commercial-payment-form input, .commercial-payment-form select, .commercial-recurrent-list input, .commercial-recurrent-list select, .commercial-pricing-list input { box-sizing: border-box; width: 100%; min-height: 40px; padding: 0 9px; border: 1px solid #becdd3; border-radius: 0; background: #fff; color: #263a43; font: inherit; font-size: 13px; }
+.commercial-picker label, .commercial-payment-form label, .commercial-recurrent-list label, .commercial-pricing-list label, .commercial-cart-price-editor label { display: grid; gap: 5px; color: #536b76; font-size: 12px; font-weight: 700; }
+.commercial-picker input, .commercial-payment-form input, .commercial-payment-form select, .commercial-recurrent-list input, .commercial-recurrent-list select, .commercial-pricing-list input, .commercial-cart-price-editor input { box-sizing: border-box; width: 100%; min-height: 40px; padding: 0 9px; border: 1px solid #becdd3; border-radius: 0; background: #fff; color: #263a43; font: inherit; font-size: 13px; }
 .commercial-picker-list { overflow: auto; border-top: 1px solid #dbe5e8; }
 .commercial-picker-list > button { display: grid; gap: 3px; width: 100%; padding: 10px 8px; border: 0; border-bottom: 1px solid #e5ecef; background: #fff; text-align: left; cursor: pointer; }
 .commercial-picker-list > button:hover, .commercial-picker-list > button:focus-visible { background: #f2f7f8; outline: none; }
@@ -357,13 +357,23 @@ input[type="checkbox"] { accent-color: #b91c1c; }
 .commercial-product-add { display: grid; grid-template-columns: minmax(0, 1fr) 110px 150px auto; align-items: end; gap: 12px; }
 .commercial-product-add label { margin-bottom: 0; }
 .commercial-quantity input { text-align: center; }
-.commercial-cart { min-height: 78px; margin-top: 18px; border-top: 1px solid #dbe5e8; border-bottom: 1px solid #dbe5e8; }
-.commercial-cart-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 34px; align-items: center; gap: 12px; min-height: 62px; border-bottom: 1px solid #e5ecef; }
+.commercial-cart { margin-top: 18px; border-top: 1px solid #dbe5e8; border-bottom: 1px solid #dbe5e8; }
+.commercial-cart-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 42px; border-bottom: 1px solid #dbe5e8; color: #536b76; font-size: 12px; }
+.commercial-cart-head b { color: #233c47; font-size: 13px; }
+.commercial-cart-head span { color: #758991; white-space: nowrap; }
+.commercial-cart-item { border-bottom: 1px solid #e5ecef; }
+.commercial-cart-item:nth-child(even) { background: #f7f9fa; }
+.commercial-cart-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto 34px; align-items: center; gap: 12px; min-height: 62px; }
 .commercial-cart-row div { display: grid; gap: 4px; min-width: 0; }
 .commercial-cart-row b { overflow: hidden; color: #233c47; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .commercial-cart-row small { color: #758991; font-size: 12px; }
 .commercial-cart-row strong { color: #21343d; font-size: 14px; font-weight: 500; }
 .commercial-cart-row button { width: 32px; height: 32px; border: 1px solid #e4b0b0; background: #fff5f5; color: #b91c1c; cursor: pointer; font-size: 19px; }
+.commercial-cart-row .commercial-cart-edit { width: auto; min-width: 104px; padding: 0 10px; border-color: #becdd3; background: #fff; color: #a52323; font-size: 12px; }
+.commercial-cart-price-editor { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) auto; align-items: end; gap: 10px; padding: 10px 12px 12px; border-top: 1px solid #dbe5e8; background: #f4f7f8; }
+.commercial-cart-price-editor > button { min-height: 40px; padding: 0 12px; }
+.commercial-cart-price-status { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.commercial-cart-price-status small { color: #758991; font-size: 11px; }
 .commercial-empty { margin: 0; padding: 22px 0; color: #84959c; font-size: 13px; }
 .commercial-order-total { display: flex; justify-content: flex-end; align-items: center; gap: 18px; padding-top: 16px; color: #607781; font-size: 14px; }
 .commercial-order-total strong { color: #1c3039; font-size: 23px; font-weight: 500; }
@@ -442,6 +452,8 @@ input[type="checkbox"] { accent-color: #b91c1c; }
   .commercial-tablet-menu { top: 80px; right: 16px; }
   .commercial-dashboard-grid, .commercial-client-grid { grid-template-columns: 1fr; }
   .commercial-product-add { grid-template-columns: minmax(0, 1fr) 100px 135px auto; }
+  .commercial-cart-row { gap: 8px; }
+  .commercial-cart-row .commercial-cart-edit { min-width: 90px; padding: 0 7px; }
   .commercial-recurrent-list article { grid-template-columns: minmax(0, 1fr) 90px 100px 110px; }
   .commercial-recurrent-list article > strong { grid-column: 1; grid-row: 2; }
   .commercial-recurrent-list article > button { grid-column: 4; grid-row: 1 / span 2; }
@@ -499,6 +511,14 @@ input[type="checkbox"] { accent-color: #b91c1c; }
   .commercial-product-add { grid-template-columns: 1fr 92px; gap: 10px; }
   .commercial-product-add label:first-child { grid-column: 1 / -1; }
   .commercial-product-add .commercial-secondary-action { width: 100%; }
+  .commercial-cart-head { align-items: flex-start; flex-direction: column; justify-content: center; padding: 8px 0; }
+  .commercial-cart-row { grid-template-columns: minmax(0, 1fr) auto 34px; gap: 6px 8px; padding: 9px 0; }
+  .commercial-cart-row > div { grid-column: 1 / -1; }
+  .commercial-cart-row > strong { grid-column: 2; grid-row: 2; }
+  .commercial-cart-row .commercial-cart-edit { grid-column: 1; grid-row: 2; justify-self: start; }
+  .commercial-cart-row > button:last-child { grid-column: 3; grid-row: 2; }
+  .commercial-cart-price-editor { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .commercial-cart-price-editor > button { grid-column: 1 / -1; width: 100%; }
   .commercial-form-grid { grid-template-columns: 1fr; gap: 0; }
   .commercial-notes-grid { gap: 0; }
   .commercial-selected-client { align-items: flex-start; flex-wrap: wrap; }
