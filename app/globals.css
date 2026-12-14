@@ -329,6 +329,11 @@ input[type="checkbox"] { accent-color: #b91c1c; }
 .commercial-pricing-product { display: grid; gap: 4px; min-width: 0; }
 .commercial-pricing-product b { color: #233c47; font-size: 13px; }
 .commercial-pricing-product small { color: #758991; font-size: 11px; }
+.commercial-pricing-floor { display: flex; align-items: center; gap: 5px; min-height: 20px; }
+.commercial-minimum-toggle { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: #607681; cursor: pointer; }
+.commercial-minimum-toggle:hover, .commercial-minimum-toggle:focus-visible { color: #a71920; }
+.commercial-minimum-toggle:focus-visible { outline: 2px solid #a71920; outline-offset: 1px; }
+.commercial-minimum-toggle svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .commercial-pricing-list article > span { grid-column: 1 / -1; margin-top: -6px; font-size: 11px; }
 .commercial-margin-ok { color: #147351; }
 .commercial-margin-error { color: #a52323; font-weight: 700; }
